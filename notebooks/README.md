@@ -32,3 +32,53 @@ jupyter lab notebooks/training_eda.ipynb
 ### VS Code / Cursor
 
 Open `notebooks/training_eda.ipynb` in the editor and pick a Python interpreter that has `pandas`, `matplotlib`, and `seaborn` installed—no `jupyter notebook` CLI required.
+
+---
+
+## Train models (`train_models.ipynb` + CLI)
+
+Install ML deps:
+
+```bash
+pip install -r notebooks/requirements-ml.txt
+```
+
+**1 — Split** (70% / 15% / 15% → `data/splits/`):
+
+```bash
+python scripts/split_train_val_test.py \
+  --input-csv data/training_dataset_with_lags_rolling.csv \
+  --out-dir data/splits
+```
+
+By default the split script **keeps only lag steps 1, 2, 3, 6, 12** (plus non-lag columns like base features and rolling stats). Override with `--lag-steps` or disable with `--no-lag-filter`.
+
+Optional: `--chronological` to split in timestamp order.
+
+**2 — Train** (reads `train.csv`, `val.csv`, `test.csv`):
+
+```bash
+python scripts/train_models.py --model rf \
+  --train-csv data/splits/train.csv \
+  --val-csv data/splits/val.csv \
+  --test-csv data/splits/test.csv \
+  --output-dir artifacts/models
+```
+
+(`--model rf` is the default if omitted.)
+
+**One model per run:** `--model rf` or `--model xgb` (aliases `random_forest`, `xgboost`). Run the command twice to train both.
+
+**Device (XGBoost only):** `--device cpu` (default) | `gpu` | `cuda`. Random Forest ignores `--device`.
+
+```bash
+python scripts/train_models.py --model xgb --device cuda \
+  --train-csv data/splits/train.csv --val-csv data/splits/val.csv \
+  --test-csv data/splits/test.csv --output-dir artifacts/models
+```
+
+See [XGBoost GPU support](https://xgboost.readthedocs.io/en/stable/gpu/index.html).
+
+**Notebook:** `notebooks/train_models.ipynb` runs split then train via subprocess.
+
+Outputs: **`metrics_rf.json`** or **`metrics_xgb.json`** (per run), plus **`metrics.json`** (combined `rf` + `xgb` when both trained). Also `random_forest.joblib` or `xgboost.joblib` and the matching feature-importance CSV.

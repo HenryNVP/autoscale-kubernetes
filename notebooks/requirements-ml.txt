@@ -1,0 +1,12 @@
+# Training: Random Forest + XGBoost (notebooks/train_models.ipynb + scripts/train_models.py)
+# pip install -r notebooks/requirements-ml.txt
+
+numpy>=1.21.0
+pandas>=1.3.0
+scikit-learn>=1.0.0
+xgboost>=2.0.0
+joblib>=1.2.0
+matplotlib>=3.5.0
+
+# GPU: install CUDA toolkit + train with --model xgb --device cuda. See:
+# https://xgboost.readthedocs.io/en/stable/gpu/index.html
