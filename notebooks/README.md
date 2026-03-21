@@ -83,15 +83,13 @@ python scripts/train_models.py --model rf \
 
 **One model per run:** `--model rf` or `--model xgb` (aliases `random_forest`, `xgboost`). Run the command twice to train both.
 
-**Device (XGBoost only):** `--device cpu` (default) | `gpu` | `cuda`. Random Forest ignores `--device`.
+**CPU only:** Random Forest and XGBoost both train on CPU (no `--device`). A future Prophet+LSTM pipeline could use GPU in its own script if you add one.
 
 ```bash
-python scripts/train_models.py --model xgb --device cuda \
+python scripts/train_models.py --model xgb \
   --train-csv data/splits/train.csv --val-csv data/splits/val.csv \
   --test-csv data/splits/test.csv --output-dir artifacts/models
 ```
-
-See [XGBoost GPU support](https://xgboost.readthedocs.io/en/stable/gpu/index.html).
 
 **Notebook:** `notebooks/train_models.ipynb` runs split then train via subprocess.
 

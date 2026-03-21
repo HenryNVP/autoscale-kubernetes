@@ -2,14 +2,14 @@
 """
 Train one model (Random Forest or XGBoost) on pre-split train/val/test CSVs.
 
+Both models use **CPU only** (no GPU flags). A future Prophet+LSTM stack could use GPU
+in a separate training script if needed.
+
   python scripts/split_train_val_test.py --input-csv data/your_features.csv --out-dir data/splits
   python scripts/train_models.py --train-csv data/splits/train.csv \\
       --val-csv data/splits/val.csv --test-csv data/splits/test.csv --output-dir artifacts/models
-  python scripts/train_models.py --model xgb --device cuda --train-csv ...
 
 See notebooks/train_models.ipynb to run via subprocess.
-
---device is only used for XGBoost (cpu | gpu | cuda). RF ignores it.
 
 Metrics files (same --output-dir, train RF then XGBoost without overwriting):
   - metrics_rf.json, metrics_xgb.json — one per model
@@ -23,7 +23,7 @@ import json
 import pickle
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -43,7 +43,7 @@ try:
 except ImportError:  # pragma: no cover
     xgb = None  # type: ignore
 
-# --- tweak training here (CLI only: model, paths, --device for XGBoost) ---
+# --- tweak training here (CLI: model + paths only; RF and XGBoost always CPU) ---
 TARGET_COL = "replicas"
 RANDOM_STATE = 42
 N_ESTIMATORS_RF = 200
@@ -51,7 +51,6 @@ MAX_DEPTH_RF: Optional[int] = None
 N_ESTIMATORS_XGB = 200
 XGB_LEARNING_RATE = 0.05
 XGB_MAX_DEPTH = 6
-DEFAULT_XGB_DEVICE = "cpu"
 
 
 def _repo_root() -> Path:
@@ -140,7 +139,6 @@ def _fit_xgb(
     n_estimators: int,
     learning_rate: float,
     max_depth: int,
-    device: str = "cpu",
 ) -> Pipeline:
     if xgb is None:
         raise ImportError("xgboost is not installed. Run: pip install xgboost")
@@ -150,28 +148,17 @@ def _fit_xgb(
             ("scaler", StandardScaler()),
         ]
     )
-    dev = device.lower().strip()
-    use_gpu = dev in ("gpu", "cuda")
-
     kw: Dict[str, Any] = {
         "n_estimators": n_estimators,
         "learning_rate": learning_rate,
         "max_depth": max_depth,
         "random_state": random_state,
         "verbosity": 0,
+        "tree_method": "hist",
+        "n_jobs": -1,
     }
-    if use_gpu:
-        kw["n_jobs"] = 1
-        if _xgb_major_version() >= 2:
-            kw["tree_method"] = "hist"
-            kw["device"] = "cuda"
-        else:
-            kw["tree_method"] = "gpu_hist"
-    else:
-        kw["tree_method"] = "hist"
-        kw["n_jobs"] = -1
-        if _xgb_major_version() >= 2:
-            kw["device"] = "cpu"
+    if _xgb_major_version() >= 2:
+        kw["device"] = "cpu"
 
     reg = xgb.XGBRegressor(**kw)
     model = Pipeline([("prep", prep), ("xgb", reg)])
@@ -214,7 +201,6 @@ def run_training(
     model: str,
     *,
     target_col: str = TARGET_COL,
-    device: str = DEFAULT_XGB_DEVICE,
 ) -> Dict[str, Any]:
     m = _normalize_model(model)
     output_dir = Path(output_dir).resolve()
@@ -271,9 +257,7 @@ def run_training(
             N_ESTIMATORS_XGB,
             XGB_LEARNING_RATE,
             XGB_MAX_DEPTH,
-            device=device,
         )
-        out["device"] = device
         out["val_metrics"] = _metrics(np.asarray(y_val), xgb_model.predict(X_val))
         out["test_metrics"] = _metrics(np.asarray(y_test), xgb_model.predict(X_test))
         out["model_path"] = str(output_dir / "xgboost.joblib")
@@ -308,13 +292,6 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         choices=("rf", "xgb", "random_forest", "xgboost"),
         help="rf or xgb (aliases random_forest, xgboost). Hyperparameters: edit script constants.",
     )
-    p.add_argument(
-        "--device",
-        type=str,
-        default=DEFAULT_XGB_DEVICE,
-        choices=("cpu", "gpu", "cuda"),
-        help="XGBoost only. RF ignores this.",
-    )
     return p.parse_args(argv)
 
 
@@ -327,7 +304,6 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             test_csv=args.test_csv,
             output_dir=args.output_dir,
             model=args.model,
-            device=args.device,
         )
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)

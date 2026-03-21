@@ -8,5 +8,4 @@ xgboost>=2.0.0
 joblib>=1.2.0
 matplotlib>=3.5.0
 
-# GPU: install CUDA toolkit + train with --model xgb --device cuda. See:
-# https://xgboost.readthedocs.io/en/stable/gpu/index.html
+# RF + XGBoost train on CPU only. A future Prophet+LSTM stack may use torch/tensorflow + GPU separately.
