@@ -23,7 +23,7 @@ import json
 import pickle
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -42,6 +42,16 @@ try:
     import xgboost as xgb
 except ImportError:  # pragma: no cover
     xgb = None  # type: ignore
+
+# --- tweak training here (CLI only: model, paths, --device for XGBoost) ---
+TARGET_COL = "replicas"
+RANDOM_STATE = 42
+N_ESTIMATORS_RF = 200
+MAX_DEPTH_RF: Optional[int] = None
+N_ESTIMATORS_XGB = 200
+XGB_LEARNING_RATE = 0.05
+XGB_MAX_DEPTH = 6
+DEFAULT_XGB_DEVICE = "cpu"
 
 
 def _repo_root() -> Path:
@@ -202,15 +212,9 @@ def run_training(
     test_csv: Path,
     output_dir: Path,
     model: str,
-    target_col: str = "replicas",
-    drop_cols: Optional[Sequence[str]] = None,
-    random_state: int = 42,
-    n_estimators_rf: int = 200,
-    n_estimators_xgb: int = 200,
-    xgb_learning_rate: float = 0.05,
-    xgb_max_depth: int = 6,
-    device: str = "cpu",
-    max_depth_rf: Optional[int] = None,
+    *,
+    target_col: str = TARGET_COL,
+    device: str = DEFAULT_XGB_DEVICE,
 ) -> Dict[str, Any]:
     m = _normalize_model(model)
     output_dir = Path(output_dir).resolve()
@@ -224,8 +228,6 @@ def run_training(
         raise ValueError(f"Missing target {target_col!r} in train CSV")
 
     drop = {"timestamp", target_col}
-    if drop_cols:
-        drop.update(drop_cols)
     drop = {c for c in drop if c in train_df.columns}
     feature_cols = [c for c in train_df.columns if c not in drop]
 
@@ -250,7 +252,9 @@ def run_training(
     }
 
     if m == "rf":
-        rf = _fit_rf(X_train, y_train, random_state, n_estimators_rf, max_depth_rf)
+        rf = _fit_rf(
+            X_train, y_train, RANDOM_STATE, N_ESTIMATORS_RF, MAX_DEPTH_RF
+        )
         out["val_metrics"] = _metrics(np.asarray(y_val), rf.predict(X_val))
         out["test_metrics"] = _metrics(np.asarray(y_test), rf.predict(X_test))
         out["model_path"] = str(output_dir / "random_forest.joblib")
@@ -263,10 +267,10 @@ def run_training(
         xgb_model = _fit_xgb(
             X_train,
             y_train,
-            random_state,
-            n_estimators_xgb,
-            xgb_learning_rate,
-            xgb_max_depth,
+            RANDOM_STATE,
+            N_ESTIMATORS_XGB,
+            XGB_LEARNING_RATE,
+            XGB_MAX_DEPTH,
             device=device,
         )
         out["device"] = device
@@ -302,34 +306,20 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         type=str,
         default="rf",
         choices=("rf", "xgb", "random_forest", "xgboost"),
-        help="Single model to train: rf or xgb (aliases random_forest, xgboost). Default: rf.",
-    )
-    p.add_argument("--target", type=str, default="replicas")
-    p.add_argument(
-        "--drop-cols",
-        type=str,
-        default="",
-        help="Extra comma-separated columns to drop from features.",
+        help="rf or xgb (aliases random_forest, xgboost). Hyperparameters: edit script constants.",
     )
     p.add_argument(
         "--device",
         type=str,
-        default="cpu",
+        default=DEFAULT_XGB_DEVICE,
         choices=("cpu", "gpu", "cuda"),
-        help="XGBoost only: cpu (default), or gpu/cuda for CUDA. Ignored for RF.",
+        help="XGBoost only. RF ignores this.",
     )
-    p.add_argument("--random-state", type=int, default=42)
-    p.add_argument("--n-estimators-rf", type=int, default=200)
-    p.add_argument("--n-estimators-xgb", type=int, default=200)
-    p.add_argument("--xgb-learning-rate", type=float, default=0.05)
-    p.add_argument("--xgb-max-depth", type=int, default=6)
-    p.add_argument("--max-depth-rf", type=int, default=None)
     return p.parse_args(argv)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     args = parse_args(argv)
-    extra_drop = [c.strip() for c in args.drop_cols.split(",") if c.strip()]
     try:
         result = run_training(
             train_csv=args.train_csv,
@@ -337,15 +327,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             test_csv=args.test_csv,
             output_dir=args.output_dir,
             model=args.model,
-            target_col=args.target,
-            drop_cols=extra_drop,
-            random_state=args.random_state,
-            n_estimators_rf=args.n_estimators_rf,
-            n_estimators_xgb=args.n_estimators_xgb,
-            xgb_learning_rate=args.xgb_learning_rate,
-            xgb_max_depth=args.xgb_max_depth,
             device=args.device,
-            max_depth_rf=args.max_depth_rf,
         )
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)

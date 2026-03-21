@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """
-Split one feature CSV into train / validation / test (default 70% / 15% / 15%).
+Split one feature CSV into train / validation / test.
 
-  python scripts/split_train_val_test.py \\
-    --input-csv data/training_dataset_with_lags_rolling.csv \\
-    --out-dir data/splits
+Defaults (edit constants below): 70/15/15, shuffle seed 42, lag steps {1,2,3,6,12} only.
 
-Writes train.csv, val.csv, test.csv and split_manifest.json under --out-dir.
-
-By default, **lag features are restricted** to steps **1, 2, 3, 6, 12** only (matches
-`foo_lag1`, `foo_lag12`, `foo_lag1_roll60s_mean`, etc.). Base columns, `timestamp`,
-target, and columns without `_lag` are kept. Use `--no-lag-filter` to keep all columns.
-
-Use --chronological to split by sorted timestamp (recommended for time-series).
-Default is shuffled split with --random-state for reproducibility.
+  python scripts/split_train_val_test.py
+  python scripts/split_train_val_test.py --input-csv path/to/features.csv --out-dir data/splits
+  python scripts/split_train_val_test.py --chronological
 """
 
 from __future__ import annotations
@@ -27,7 +20,16 @@ from typing import FrozenSet, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
-# Matches _lag1, _lag12, _lag5s (offset-style), including inside names like requests_lag1_roll60s_mean
+# --- defaults (edit here) ---
+TRAIN_FRAC = 0.7
+VAL_FRAC = 0.15
+TEST_FRAC = 0.15
+RANDOM_STATE = 42
+TIMESTAMP_COL = "timestamp"
+TARGET_COL = "replicas"
+ALLOWED_LAG_STEPS: FrozenSet[int] = frozenset({1, 2, 3, 6, 12})
+LAG_FILTER_ENABLED = True
+
 _LAG_STEP_RE = re.compile(r"_lag(\d+)s?(?=[_.]|$)")
 
 
@@ -42,10 +44,6 @@ def filter_lag_columns(
     timestamp_col: str,
     target_col: str,
 ) -> Tuple[pd.DataFrame, List[str]]:
-    """
-    Drop columns that reference a lag step not in allowed_steps.
-    Always keeps timestamp_col and target_col if present.
-    """
     keep_cols: List[str] = []
     dropped: List[str] = []
     for col in df.columns:
@@ -54,8 +52,7 @@ def filter_lag_columns(
             continue
         bad = False
         for m in _LAG_STEP_RE.finditer(col):
-            step = int(m.group(1))
-            if step not in allowed_steps:
+            if int(m.group(1)) not in allowed_steps:
                 bad = True
                 break
         if bad:
@@ -92,7 +89,6 @@ def split_dataframe(
     n_train = int(n * train_frac)
     n_val = int(n * val_frac)
     n_test = n - n_train - n_val
-    # Ensure non-empty val/test when possible (integer rounding can yield 0)
     if n >= 3:
         if n_val < 1:
             n_train = max(1, n_train - 1)
@@ -111,44 +107,22 @@ def split_dataframe(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
-    p = argparse.ArgumentParser(description="Split CSV into 70/15/15 train/val/test.")
+    root = _repo_root_from_here()
+    p = argparse.ArgumentParser(description="Split CSV into train/val/test (defaults in script).")
     p.add_argument(
         "--input-csv",
         type=Path,
-        default=_repo_root_from_here() / "data" / "training_dataset_with_lags_rolling.csv",
+        default=root / "data" / "training_dataset_with_lags_rolling.csv",
     )
     p.add_argument(
         "--out-dir",
         type=Path,
-        default=_repo_root_from_here() / "data" / "splits",
-        help="Directory for train.csv, val.csv, test.csv, split_manifest.json",
+        default=root / "data" / "splits",
     )
-    p.add_argument("--train-frac", type=float, default=0.7)
-    p.add_argument("--val-frac", type=float, default=0.15)
-    p.add_argument("--test-frac", type=float, default=0.15)
-    p.add_argument("--random-state", type=int, default=42)
     p.add_argument(
         "--chronological",
         action="store_true",
         help="Sort by timestamp then split in order (no shuffle).",
-    )
-    p.add_argument("--timestamp-col", type=str, default="timestamp")
-    p.add_argument(
-        "--target-col",
-        type=str,
-        default="replicas",
-        help="Target column always kept when filtering lags (default replicas).",
-    )
-    p.add_argument(
-        "--lag-steps",
-        type=str,
-        default="1,2,3,6,12",
-        help="Comma-separated lag steps to keep when filtering (default 1,2,3,6,12).",
-    )
-    p.add_argument(
-        "--no-lag-filter",
-        action="store_true",
-        help="Keep all columns; do not drop extra lag features.",
     )
     args = p.parse_args(argv)
 
@@ -162,37 +136,29 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
     df = pd.read_csv(inp)
     n_cols_in = len(df.columns)
-    lag_filter_meta: dict = {"enabled": not args.no_lag_filter}
+    lag_filter_meta: dict = {"enabled": LAG_FILTER_ENABLED}
     dropped_cols: List[str] = []
 
-    if not args.no_lag_filter:
-        steps = frozenset(
-            int(x.strip())
-            for x in args.lag_steps.split(",")
-            if x.strip()
-        )
-        if not steps:
-            print("ERROR: --lag-steps produced empty set", file=sys.stderr)
-            raise SystemExit(1)
+    if LAG_FILTER_ENABLED:
         df, dropped_cols = filter_lag_columns(
             df,
-            allowed_steps=steps,
-            timestamp_col=args.timestamp_col,
-            target_col=args.target_col,
+            allowed_steps=ALLOWED_LAG_STEPS,
+            timestamp_col=TIMESTAMP_COL,
+            target_col=TARGET_COL,
         )
-        lag_filter_meta["allowed_lag_steps"] = sorted(steps)
+        lag_filter_meta["allowed_lag_steps"] = sorted(ALLOWED_LAG_STEPS)
         lag_filter_meta["columns_dropped"] = len(dropped_cols)
         lag_filter_meta["dropped_column_names"] = dropped_cols
     n_cols_out = len(df.columns)
 
     train, val, test = split_dataframe(
         df,
-        train_frac=args.train_frac,
-        val_frac=args.val_frac,
-        test_frac=args.test_frac,
-        random_state=args.random_state,
+        train_frac=TRAIN_FRAC,
+        val_frac=VAL_FRAC,
+        test_frac=TEST_FRAC,
+        random_state=RANDOM_STATE,
         chronological=args.chronological,
-        timestamp_col=args.timestamp_col,
+        timestamp_col=TIMESTAMP_COL,
     )
 
     paths = {
@@ -208,12 +174,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "input_csv": str(inp),
         "out_dir": str(out_dir),
         "chronological": args.chronological,
-        "random_state": args.random_state,
-        "fractions": {
-            "train": args.train_frac,
-            "val": args.val_frac,
-            "test": args.test_frac,
-        },
+        "random_state": RANDOM_STATE,
+        "fractions": {"train": TRAIN_FRAC, "val": VAL_FRAC, "test": TEST_FRAC},
         "counts": {
             "train": len(train),
             "val": len(val),

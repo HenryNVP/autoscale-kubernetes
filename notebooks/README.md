@@ -35,6 +35,20 @@ Open `notebooks/training_eda.ipynb` in the editor and pick a Python interpreter 
 
 ---
 
+## Data prep (optional CLI)
+
+From repo root, paths default to `data/…` (edit constants in each script to change bucket, lags, rolling window, etc.):
+
+```bash
+python scripts/preprocess_training_dataset.py
+python scripts/add_lag_features.py
+python scripts/add_rolling_features.py
+```
+
+Each accepts only `--input-dir` / `--input-csv` and `--output-csv` overrides.
+
+---
+
 ## Train models (`train_models.ipynb` + CLI)
 
 Install ML deps:
@@ -51,7 +65,7 @@ python scripts/split_train_val_test.py \
   --out-dir data/splits
 ```
 
-By default the split script **keeps only lag steps 1, 2, 3, 6, 12** (plus non-lag columns like base features and rolling stats). Override with `--lag-steps` or disable with `--no-lag-filter`.
+By default the split script **keeps only lag steps 1, 2, 3, 6, 12** (plus non-lag columns like base features and rolling stats). To change fractions, seed, or lag filtering, edit constants at the top of `scripts/split_train_val_test.py`.
 
 Optional: `--chronological` to split in timestamp order.
 

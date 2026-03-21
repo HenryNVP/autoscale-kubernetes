@@ -12,7 +12,9 @@ Merging strategy:
   - pod_cpu_millicores: sum(mean(pod_cpu) across unique pods)
   - pod_mem_mi: sum(mean(pod_mem) across unique pods)
   - replicas: max(hpa_replicas)
-- Finally, we inner-join on rounded bucket timestamps (default 5s cadence).
+- Finally, we inner-join on rounded bucket timestamps (see BUCKET_SIZE_SECONDS below).
+
+CLI: only --input-dir and --output-csv; other options are constants in this file.
 
 Output columns (7 total):
 - timestamp (epoch seconds, integer)
@@ -36,6 +38,15 @@ from typing import Dict, List, Optional, Tuple
 
 
 RUN_RE = re.compile(r"^k6_results_run(\d+)\.csv$")
+
+# --- defaults (edit here) ---
+BUCKET_SIZE_SECONDS = 5
+K6_SCENARIO_FILTER: Optional[str] = None  # e.g. "baseline"; None = all scenarios
+RUN_IDS: Optional[List[str]] = None  # e.g. ["001"]; None = all runs in input-dir
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
 
 
 def round_epoch(epoch_seconds: int, bucket_size_seconds: int) -> int:
@@ -362,25 +373,24 @@ def preprocess(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--input-dir", type=Path, default=Path("data"))
-    parser.add_argument("--output-csv", type=Path, default=Path("data/training_dataset.csv"))
-    parser.add_argument("--bucket-size-seconds", type=int, default=5)
-    parser.add_argument("--scenario", type=str, default=None, help="Optional k6 scenario filter (e.g., baseline)")
-    parser.add_argument("--runs", type=str, default=None, help="Optional comma-separated run ids, e.g. 001,002")
-    parser.add_argument("--max-k6-rows", type=int, default=None, help="Testing only: stop after N k6 rows")
-    parser.add_argument("--max-system-rows", type=int, default=None, help="Testing only: stop after N system rows")
+    root = _repo_root()
+    parser = argparse.ArgumentParser(description="Merge k6 + system metrics (defaults in script).")
+    parser.add_argument("--input-dir", type=Path, default=root / "data")
+    parser.add_argument(
+        "--output-csv",
+        type=Path,
+        default=root / "data" / "training_dataset.csv",
+    )
     args = parser.parse_args()
 
-    runs_list = args.runs.split(",") if args.runs else None
     preprocess(
         input_dir=args.input_dir,
         output_csv=args.output_csv,
-        bucket_size_seconds=args.bucket_size_seconds,
-        scenario=args.scenario,
-        runs=runs_list,
-        max_k6_rows=args.max_k6_rows,
-        max_system_rows=args.max_system_rows,
+        bucket_size_seconds=BUCKET_SIZE_SECONDS,
+        scenario=K6_SCENARIO_FILTER,
+        runs=RUN_IDS,
+        max_k6_rows=None,
+        max_system_rows=None,
     )
 
 

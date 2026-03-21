@@ -1,28 +1,11 @@
 #!/usr/bin/env python3
 """
-Add rolling (sliding-window) statistics to a time-sorted CSV.
+Add rolling (sliding-window) statistics to a time-sorted CSV (e.g. after lags).
 
-Designed for outputs like preprocess_training_dataset.py (timestamp + numeric features).
+Uses a **time window** in seconds (see WINDOW_SECONDS). For each numeric feature column,
+appends {col}_roll{label}_{mean,std,min,max,sum,count}.
 
-Window types (use exactly one):
-  --window-seconds N   Include all rows with (timestamp[i] - timestamp[j]) <= N
-                       and j <= i (past + current, causal).
-
-  --window-rows K      Include the last K rows ending at i (row-based; ignores clock gaps).
-
-For each selected feature column, appends columns:
-  {col}_roll{label}_mean, _std, _min, _max, _sum, _count
-where {label} is like "60s" or "12r" depending on window mode.
-
-Empty / non-numeric cells are skipped inside the window when computing stats (count reflects
-only parsed values). If count < --min-periods, rolled stats are blank.
-
-Example:
-  python3 scripts/add_rolling_features.py \\
-    --input-csv data/training_dataset.csv \\
-    --output-csv data/training_dataset_with_rolling.csv \\
-    --window-seconds 60 \\
-    --stats mean,std,min,max
+CLI: --input-csv, --output-csv only; window/stats/min_periods are constants below.
 """
 
 from __future__ import annotations
@@ -32,6 +15,18 @@ import csv
 import math
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# --- defaults (edit here) ---
+def _root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+DEFAULT_INPUT_CSV = _root() / "data" / "training_dataset_with_lags.csv"
+DEFAULT_OUTPUT_CSV = _root() / "data" / "training_dataset_with_lags_rolling.csv"
+TIMESTAMP_COL = "timestamp"
+WINDOW_SECONDS = 60
+STATS = ["mean", "std", "min", "max"]
+MIN_PERIODS = 1
 
 
 def load_rows(path: Path) -> Tuple[List[str], List[Dict[str, str]]]:
@@ -199,71 +194,28 @@ def write_csv(path: Path, fieldnames: List[str], rows: List[Dict[str, str]]) -> 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Add rolling window features to a CSV.")
-    p.add_argument("--input-csv", type=Path, default=Path("data/training_dataset.csv"))
-    p.add_argument("--output-csv", type=Path, default=Path("data/training_dataset_with_rolling.csv"))
-    p.add_argument("--timestamp-col", type=str, default="timestamp")
-    p.add_argument(
-        "--window-seconds",
-        type=int,
-        default=None,
-        help="Causal time window: include rows at most this many seconds before current row.",
-    )
-    p.add_argument(
-        "--window-rows",
-        type=int,
-        default=None,
-        help="Include the last K rows (including current). Mutually exclusive with --window-seconds.",
-    )
-    p.add_argument(
-        "--stats",
-        type=str,
-        default="mean,std,min,max,sum,count",
-        help="Comma-separated: mean,std,min,max,sum,count",
-    )
-    p.add_argument(
-        "--min-periods",
-        type=int,
-        default=1,
-        help="Minimum parsed values in window required to emit stats.",
-    )
-    p.add_argument(
-        "--features",
-        type=str,
-        default=None,
-        help="Comma-separated columns to roll; default: all except timestamp.",
-    )
-    p.add_argument(
-        "--exclude",
-        type=str,
-        default=None,
-        help="Comma-separated columns to skip when --features is not set.",
-    )
+    p = argparse.ArgumentParser(description="Add rolling stats (defaults in script).")
+    p.add_argument("--input-csv", type=Path, default=DEFAULT_INPUT_CSV)
+    p.add_argument("--output-csv", type=Path, default=DEFAULT_OUTPUT_CSV)
     args = p.parse_args()
 
-    ws, wr = args.window_seconds, args.window_rows
-    if ws is None and wr is None:
-        ws = 60
-    if ws is not None and wr is not None:
-        raise SystemExit("Use only one of --window-seconds or --window-rows")
-
-    stats = [s.strip() for s in args.stats.split(",") if s.strip()]
+    stats = list(STATS)
     allowed = {"mean", "std", "min", "max", "sum", "count"}
     for s in stats:
         if s not in allowed:
-            raise SystemExit(f"Unknown stat {s!r}; allowed: {sorted(allowed)}")
+            raise SystemExit(f"Unknown stat {s!r} in STATS constant; allowed: {sorted(allowed)}")
 
     fieldnames, rows = load_rows(args.input_csv)
-    if args.timestamp_col not in fieldnames:
-        raise SystemExit(f"Missing timestamp column {args.timestamp_col!r} in {args.input_csv}")
+    if TIMESTAMP_COL not in fieldnames:
+        raise SystemExit(f"Missing timestamp column {TIMESTAMP_COL!r} in {args.input_csv}")
 
-    sort_by_timestamp(rows, ts_key=args.timestamp_col)
+    sort_by_timestamp(rows, ts_key=TIMESTAMP_COL)
 
     feature_cols = pick_feature_columns(
         fieldnames,
-        ts_key=args.timestamp_col,
-        include=args.features,
-        exclude=args.exclude,
+        ts_key=TIMESTAMP_COL,
+        include=None,
+        exclude=None,
     )
     if not feature_cols:
         raise SystemExit("No feature columns to roll.")
@@ -271,19 +223,21 @@ def main() -> None:
     new_names, out_rows = add_rolling_features(
         rows,
         feature_cols,
-        ts_key=args.timestamp_col,
-        window_seconds=ws,
-        window_rows=wr,
+        ts_key=TIMESTAMP_COL,
+        window_seconds=WINDOW_SECONDS,
+        window_rows=None,
         stats=stats,
-        min_periods=args.min_periods,
+        min_periods=MIN_PERIODS,
     )
 
     out_fields = list(fieldnames) + new_names
     write_csv(args.output_csv, out_fields, out_rows)
 
-    win_desc = f"{ws}s" if ws is not None else f"{wr} rows"
     print(f"[rolling] Read {len(rows)} rows from {args.input_csv}")
-    print(f"[rolling] Window={win_desc} features={len(feature_cols)} stats={stats}")
+    print(
+        f"[rolling] Window={WINDOW_SECONDS}s features={len(feature_cols)} stats={stats} "
+        f"min_periods={MIN_PERIODS}"
+    )
     print(f"[rolling] Added {len(new_names)} columns -> {args.output_csv}")
 
 

@@ -2,18 +2,10 @@
 """
 Add lag features to a time-sorted training CSV (e.g. output of preprocess_training_dataset.py).
 
-Two modes (see --mode):
+Uses **index lags** only: row i-k within WINDOW_SECONDS (see constants below).
+Empty cells are blank in the CSV.
 
-1) index — For each row i and lag k in 1..max_lags, copy the value from row i-k
-   only if (timestamp[i] - timestamp[i-k]) <= window_seconds. Otherwise the cell is empty.
-
-2) offset — For each lag offset in seconds (default 5,10,...,60), find the last row with
-   timestamp <= (current_timestamp - offset) (as-of / backward) and copy values from that row.
-   If no such row exists, the cell is empty.
-
-Empty cells are written as blank fields (CSV); downstream you can impute or drop.
-
-Typical use with 5s bucketed data and a 60s window: --mode index --max-lags 12
+CLI: --input-csv, --output-csv only; lag window/size are constants in this file.
 """
 
 from __future__ import annotations
@@ -23,6 +15,17 @@ import bisect
 import csv
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
+
+# --- defaults (edit here) ---
+def _root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+DEFAULT_INPUT_CSV = _root() / "data" / "training_dataset.csv"
+DEFAULT_OUTPUT_CSV = _root() / "data" / "training_dataset_with_lags.csv"
+TIMESTAMP_COL = "timestamp"
+WINDOW_SECONDS = 60
+MAX_LAGS = 12
 
 
 def parse_float(s: str) -> float:
@@ -143,87 +146,42 @@ def write_csv(path: Path, fieldnames: List[str], rows: List[Dict[str, str]]) -> 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Add lag features within a time window.")
-    p.add_argument("--input-csv", type=Path, default=Path("data/training_dataset.csv"))
-    p.add_argument("--output-csv", type=Path, default=Path("data/training_dataset_with_lags.csv"))
-    p.add_argument("--timestamp-col", type=str, default="timestamp")
-    p.add_argument(
-        "--mode",
-        choices=("index", "offset"),
-        default="index",
-        help="index: k-th previous row if within window; offset: as-of lookup at t-offset",
-    )
-    p.add_argument(
-        "--window-seconds",
-        type=int,
-        default=60,
-        help="Max age of lagged row for mode=index (seconds).",
-    )
-    p.add_argument(
-        "--max-lags",
-        type=int,
-        default=12,
-        help="Number of step lags for mode=index (e.g. 12 steps × ~5s ≈ 60s).",
-    )
-    p.add_argument(
-        "--offsets-seconds",
-        type=str,
-        default="5,10,15,20,25,30,35,40,45,50,55,60",
-        help="Comma-separated offsets for mode=offset.",
-    )
-    p.add_argument(
-        "--features",
-        type=str,
-        default=None,
-        help="Comma-separated columns to lag; default: all except timestamp.",
-    )
-    p.add_argument(
-        "--exclude",
-        type=str,
-        default=None,
-        help="Comma-separated columns to skip when --features is not set (e.g. replicas).",
-    )
+    p = argparse.ArgumentParser(description="Add lag features (defaults in script).")
+    p.add_argument("--input-csv", type=Path, default=DEFAULT_INPUT_CSV)
+    p.add_argument("--output-csv", type=Path, default=DEFAULT_OUTPUT_CSV)
     args = p.parse_args()
 
     fieldnames, rows = load_rows(args.input_csv)
-    if args.timestamp_col not in fieldnames:
-        raise SystemExit(f"Missing timestamp column {args.timestamp_col!r} in {args.input_csv}")
+    if TIMESTAMP_COL not in fieldnames:
+        raise SystemExit(f"Missing timestamp column {TIMESTAMP_COL!r} in {args.input_csv}")
 
-    sort_by_timestamp(rows, ts_key=args.timestamp_col)
+    sort_by_timestamp(rows, ts_key=TIMESTAMP_COL)
 
     feature_cols = pick_feature_columns(
         fieldnames,
-        ts_key=args.timestamp_col,
-        include=args.features,
-        exclude=args.exclude,
+        ts_key=TIMESTAMP_COL,
+        include=None,
+        exclude=None,
     )
     if not feature_cols:
         raise SystemExit("No feature columns to lag.")
 
-    if args.mode == "index":
-        lag_names, out_rows = add_index_lags(
-            rows,
-            feature_cols,
-            ts_key=args.timestamp_col,
-            window_seconds=args.window_seconds,
-            max_lags=args.max_lags,
-        )
-    else:
-        offsets = [int(x.strip()) for x in args.offsets_seconds.split(",") if x.strip()]
-        if not offsets:
-            raise SystemExit("No offsets in --offsets-seconds")
-        lag_names, out_rows = add_offset_lags(
-            rows,
-            feature_cols,
-            ts_key=args.timestamp_col,
-            offsets_seconds=offsets,
-        )
+    lag_names, out_rows = add_index_lags(
+        rows,
+        feature_cols,
+        ts_key=TIMESTAMP_COL,
+        window_seconds=WINDOW_SECONDS,
+        max_lags=MAX_LAGS,
+    )
 
     out_fields = list(fieldnames) + lag_names
     write_csv(args.output_csv, out_fields, out_rows)
 
     print(f"[lag] Read {len(rows)} rows from {args.input_csv}")
-    print(f"[lag] Mode={args.mode} features={len(feature_cols)} lag_columns={len(lag_names)}")
+    print(
+        f"[lag] index lags window={WINDOW_SECONDS}s max_lags={MAX_LAGS} "
+        f"features={len(feature_cols)} lag_columns={len(lag_names)}"
+    )
     print(f"[lag] Wrote {args.output_csv}")
 
 
