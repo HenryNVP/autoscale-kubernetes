@@ -91,6 +91,5 @@ python scripts/train_models.py --model xgb \
   --test-csv data/splits/test.csv --output-dir artifacts/models
 ```
 
-**Notebook:** `notebooks/train_models.ipynb` runs split then train via subprocess.
 
 Outputs: **`metrics_rf.json`** or **`metrics_xgb.json`** (per run), plus **`metrics.json`** (combined `rf` + `xgb` when both trained). Also `random_forest.joblib` or `xgboost.joblib` and the matching feature-importance CSV.
