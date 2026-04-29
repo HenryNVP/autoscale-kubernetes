@@ -14,7 +14,8 @@ Merging strategy:
   - replicas: max(hpa_replicas)
 - Finally, we inner-join on rounded bucket timestamps (see BUCKET_SIZE_SECONDS below).
 
-CLI: only --input-dir and --output-csv; other options are constants in this file.
+CLI: `--input-dir` + `--output-csv` for auto-discovery, or `--k6-csv` + `--system-csv` for one explicit pair
+(e.g. test exports or `k6_results_week.csv`).
 
 Output columns (7 total):
 - timestamp (epoch seconds, integer)
@@ -96,10 +97,17 @@ def parse_mem_to_mi(s: str) -> float:
     return float(s)
 
 
-def parse_iso_timestamp_to_epoch_seconds(s: str) -> int:
+def parse_iso_timestamp_to_epoch_seconds(s: str) -> Optional[int]:
     # Observed format in system_metrics_run*.csv:
     #   2026-03-11T18:40:15-07:00
-    d = dt.datetime.fromisoformat(s)
+    # Also: 2026-04-24T01:30:25+00:00
+    s = (s or "").strip()
+    if len(s) < 19:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(s)
+    except ValueError:
+        return None
     return int(d.timestamp())
 
 
@@ -201,10 +209,12 @@ def load_system_features(
             if max_rows is not None and i >= max_rows:
                 break
 
-            bucket_ts = round_epoch(
-                parse_iso_timestamp_to_epoch_seconds(row[idx_ts]),
-                bucket_size_seconds,
-            )
+            if idx_ts >= len(row):
+                continue
+            ts_epoch = parse_iso_timestamp_to_epoch_seconds(row[idx_ts])
+            if ts_epoch is None:
+                continue
+            bucket_ts = round_epoch(ts_epoch, bucket_size_seconds)
 
             node_cpu = parse_cpu_to_millicores(row[idx_node_cpu])
             pod = row[idx_pod]
@@ -272,21 +282,35 @@ def preprocess(
     max_k6_rows: Optional[int] = None,
     max_system_rows: Optional[int] = None,
     sort_by_timestamp: bool = True,
+    k6_csv: Optional[Path] = None,
+    system_csv: Optional[Path] = None,
 ) -> None:
-    run_pairs = discover_run_pairs(input_dir)
+    if (k6_csv is None) ^ (system_csv is None):
+        raise SystemExit(
+            "Provide both --k6-csv and --system-csv, or neither to use discover_run_pairs."
+        )
 
-    if runs is not None:
-        allowed = set(runs)
-        filtered: List[Tuple[Path, Path]] = []
-        for k6_path, sys_path in run_pairs:
-            # Extract run id from filenames: run001 -> 001
-            k6_m = re.match(r"^k6_results_run(\d+)\.csv$", k6_path.name)
-            if not k6_m:
-                continue
-            run_id = k6_m.group(1)
-            if run_id in allowed:
-                filtered.append((k6_path, sys_path))
-        run_pairs = filtered
+    if k6_csv is not None and system_csv is not None:
+        if not k6_csv.is_file():
+            raise SystemExit(f"--k6-csv not found: {k6_csv}")
+        if not system_csv.is_file():
+            raise SystemExit(f"--system-csv not found: {system_csv}")
+        run_pairs = [(k6_csv.resolve(), system_csv.resolve())]
+    else:
+        run_pairs = discover_run_pairs(input_dir)
+
+        if runs is not None:
+            allowed = set(runs)
+            filtered: List[Tuple[Path, Path]] = []
+            for k6_path, sys_path in run_pairs:
+                # Extract run id from filenames: run001 -> 001
+                k6_m = re.match(r"^k6_results_run(\d+)\.csv$", k6_path.name)
+                if not k6_m:
+                    continue
+                run_id = k6_m.group(1)
+                if run_id in allowed:
+                    filtered.append((k6_path, sys_path))
+            run_pairs = filtered
 
     if not run_pairs:
         raise SystemExit(f"No run pairs found in: {input_dir}")
@@ -381,6 +405,18 @@ def main() -> None:
         type=Path,
         default=root / "data" / "training_dataset.csv",
     )
+    parser.add_argument(
+        "--k6-csv",
+        type=Path,
+        default=None,
+        help="Explicit k6 long-format CSV. Requires --system-csv.",
+    )
+    parser.add_argument(
+        "--system-csv",
+        type=Path,
+        default=None,
+        help="Explicit system metrics CSV. Requires --k6-csv.",
+    )
     args = parser.parse_args()
 
     preprocess(
@@ -391,6 +427,8 @@ def main() -> None:
         runs=RUN_IDS,
         max_k6_rows=None,
         max_system_rows=None,
+        k6_csv=args.k6_csv,
+        system_csv=args.system_csv,
     )
 
 
